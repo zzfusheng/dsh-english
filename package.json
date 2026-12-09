@@ -1,5 +1,5 @@
 {
-  "name": "dsh-english-speaker",
+  "name": "@zzfusheng/dsh-english-speaker",
   "version": "1.0.0",
   "description": "Read English aloud in DeepSeek Harness with the system voice: a speaker button on each reply, a per-sentence panel, and a selection pill.",
   "keywords": [
@@ -38,11 +38,15 @@
     "LICENSE"
   ],
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
       "platform": "web",
       "immediately": true,
-      "inject": ["@deepseek-ai/dsh-client-ui-chat"]
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-chat"
+      ]
     }
   }
 }

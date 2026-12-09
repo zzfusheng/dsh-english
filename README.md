@@ -39,7 +39,7 @@ A run of Chinese characters and Chinese punctuation separates English fragments 
 ```yaml
 - insert:
     - id: english-speaker
-      name: '@local/english-speaker'
+      name: '@zzfusheng/dsh-english-speaker'
 ```
 
 Installing a changed client bundle needs an app restart, because the browser loads one module generation per start.

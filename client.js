@@ -7,7 +7,7 @@
  */
 
 window.__ModuleLoader__.load({
-  id: 'dsh-english-speaker',
+  id: '@zzfusheng/dsh-english-speaker',
   factory(require) {
     const React = require('react')
     const h = React.createElement
