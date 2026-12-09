@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "English read-aloud",
+    "description": "Speaks the English in this conversation with the system voice. A finished reply gets two buttons in its action row beside copy: the speaker reads the whole reply, and the list icon opens a sentence panel where one click plays exactly one sentence. Selecting English inside a user message also shows a Read aloud pill. Click again or press Escape to stop. English quoted inside Chinese is read; code blocks, tables and Chinese are skipped. No network request, nothing uploaded."
+  }
+}
