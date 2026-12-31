@@ -28,6 +28,15 @@ window.__ModuleLoader__.load({
       panelClose: '关闭',
       playAll: '全部播放',
       sentence: '播放这句',
+      rate: '语速',
+      cards: '学习卡',
+      back: '句子',
+      addCard: '加入学习卡',
+      added: '已加入',
+      removeCard: '移除',
+      noZh: '点击获取译文',
+      emptyCards: '还没有学习卡，点句子右侧的 + 添加',
+      cardsTitle: '学习卡',
     }
     const en = {
       play: 'Read English aloud',
@@ -42,6 +51,15 @@ window.__ModuleLoader__.load({
       panelClose: 'Close',
       playAll: 'Play all',
       sentence: 'Play this sentence',
+      rate: 'Speed',
+      cards: 'Cards',
+      back: 'Sentences',
+      addCard: 'Add to cards',
+      added: 'Added',
+      removeCard: 'Remove',
+      noZh: 'Click to translate',
+      emptyCards: 'No cards yet — tap + beside a sentence',
+      cardsTitle: 'Study cards',
     }
 
     /** Text-interaction id, which also keys the floating surface renderer. */
@@ -77,7 +95,6 @@ window.__ModuleLoader__.load({
           continue
         }
         if (inFence) continue
-        if (trimmed.charAt(0) === '|') continue
         for (const fragment of raw.replace(CJK_RUN, '\n').split(/\n+/)) {
           const piece = fragment
             .replace(INLINE_MARK, ' ')
@@ -89,7 +106,11 @@ window.__ModuleLoader__.load({
           for (const part of piece.split(/(?<=[.!?…])\s+/)) {
             const sentence = part.trim()
             if (sentence === '' || !/[A-Za-z]{2,}/.test(sentence)) continue
-            if (sentence.split(' ').length < 2) continue
+            if (sentence.length < 16) continue
+            if (sentence.split(' ').length < 3) continue
+            if (!/[a-z]{3,}/.test(sentence)) continue
+            if (/[=|→←{}\\$<>]/.test(sentence)) continue
+            if (sentence.indexOf('://') >= 0) continue
             sentences.push(sentence)
           }
         }
@@ -144,7 +165,7 @@ window.__ModuleLoader__.load({
     /** Reading owner used when the sentence panel plays. */
     const PANEL_ID = 'panel'
     /** Sentence panel state; replaced on change so subscribers see a new value. */
-    let panel = { open: false, messageId: '', sentences: [], playing: -1 }
+    let panel = { open: false, messageId: '', sentences: [], playing: -1, playingCard: -1 }
     const panelListeners = new Set()
 
     /**
@@ -169,6 +190,79 @@ window.__ModuleLoader__.load({
       return () => { panelListeners.delete(listener) }
     }
 
+    /** localStorage key holding the user's study cards. */
+    const CARDS_KEY = 'dsh-engspeaker.cards'
+    /** Whether the panel currently shows the study cards instead of sentences. */
+    let cardsView = false
+
+    /**
+     * Read the saved study cards.
+     * @returns cards in saved order, each { en, zh }.
+     */
+    function loadCards() {
+      try {
+        const raw = JSON.parse(window.localStorage.getItem(CARDS_KEY) || '[]')
+        if (!Array.isArray(raw)) return []
+        return raw
+          .filter(card => card && typeof card.en === 'string')
+          .map(card => ({ en: card.en, zh: typeof card.zh === 'string' ? card.zh : '' }))
+      } catch (error) { return [] }
+    }
+
+    /** Persist the study cards. */
+    function saveCards() {
+      try { window.localStorage.setItem(CARDS_KEY, JSON.stringify(cards)) } catch (error) { /* ignore */ }
+    }
+
+    /** The user's study cards, in the order they were added. */
+    let cards = loadCards()
+    /** Sentences whose translation request is already in flight. */
+    const translating = new Set()
+
+    /**
+     * Ask a free translation endpoint for the Chinese of one sentence.
+     * The request only carries the sentence text; failures leave the card empty.
+     * @param sentence - English sentence to translate.
+     */
+    async function fillTranslation(sentence) {
+      if (translating.has(sentence)) return
+      translating.add(sentence)
+      try {
+        const res = await fetch('https://api.mymemory.translated.net/get?q='
+          + encodeURIComponent(sentence) + '&langpair=en|zh-CN')
+        const data = await res.json()
+        const raw = data && data.responseData && data.responseData.translatedText
+        if (typeof raw === 'string' && raw !== '' && !/MYMEMORY WARNING|QUERY LENGTH LIMIT/i.test(raw)) {
+          cards = cards.map(card => card.en === sentence ? { ...card, zh: raw } : card)
+          saveCards()
+          setPanel({ ...panel })
+        }
+      } catch (error) { /* offline: the card stays without a translation */ }
+      finally { translating.delete(sentence) }
+    }
+
+    /**
+     * Add one sentence to the study cards.
+     * @param sentence - English sentence to keep.
+     */
+    function addCard(sentence) {
+      if (cards.some(card => card.en === sentence)) return
+      cards = [...cards, { en: sentence, zh: '' }]
+      saveCards()
+      setPanel({ ...panel })
+      void fillTranslation(sentence)
+    }
+
+    /**
+     * Remove one study card.
+     * @param sentence - English sentence to drop.
+     */
+    function removeCard(sentence) {
+      cards = cards.filter(card => card.en !== sentence)
+      saveCards()
+      setPanel({ ...panel })
+    }
+
     function notify() {
       for (const listener of listeners) listener()
     }
@@ -179,8 +273,43 @@ window.__ModuleLoader__.load({
       notify()
     }
 
-    /** Speaking rate: slower than the engine default so consonants stay audible. */
-    const SPEECH_RATE = 0.82
+    /** Speaking rates offered in the panel. */
+    const SPEECH_RATES = [0.3, 0.5, 0.7, 1.0]
+    /** localStorage keys: sentences panel rate and study-card rate. */
+    const RATE_KEY = 'dsh-engspeaker.rate'
+    const CARDS_RATE_KEY = 'dsh-engspeaker.cards.rate'
+
+    /**
+     * Read a saved speaking rate, falling back to 0.7×.
+     * @param key - storage key to read.
+     * @returns one of SPEECH_RATES.
+     */
+    function readStoredRate(key) {
+      try {
+        const stored = Number(window.localStorage.getItem(key))
+        if (SPEECH_RATES.indexOf(stored) >= 0) return stored
+      } catch (error) { /* storage unavailable: use the default */ }
+      return 0.7
+    }
+
+    /** Sentence-list rate, remembered across restarts. */
+    let speechRate = readStoredRate(RATE_KEY)
+    /** Study-card rate, kept separate from the sentence-list rate. */
+    let cardsRate = readStoredRate(CARDS_RATE_KEY)
+
+    /**
+     * Change one speaking rate and remember it.
+     * @param value - selected rate.
+     * @param target - which list the rate applies to.
+     */
+    function setSpeechRate(value, target) {
+      const cards = target === 'cards'
+      if (cards) cardsRate = value
+      else speechRate = value
+      try { window.localStorage.setItem(cards ? CARDS_RATE_KEY : RATE_KEY, String(value)) } catch (error) { /* ignore */ }
+      if (panel.open) setPanel({ ...panel })
+    }
+
     /** Pause between sentences, so a reply does not sound like one long run-on. */
     const SENTENCE_GAP_MS = 520
     /** Bumped by every stop, so callbacks of an abandoned queue cannot resume it. */
@@ -200,11 +329,36 @@ window.__ModuleLoader__.load({
       if (typeof window === 'undefined' || !window.speechSynthesis) return
       speechToken += 1
       window.speechSynthesis.cancel()
-      if (panel.open && panel.playing !== -1) setPanel({ ...panel, playing: -1 })
+      if (panel.open && (panel.playing !== -1 || panel.playingCard !== -1)) setPanel({ ...panel, playing: -1, playingCard: -1 })
       if (speakingId !== null) {
         speakingId = null
         notify()
       }
+    }
+
+    /**
+     * Prefer an English voice: US, then UK, then any English, then the engine default.
+     * @returns the chosen voice, or undefined when the engine lists none yet.
+     */
+    function pickEnglishVoice() {
+      if (typeof window === 'undefined' || !window.speechSynthesis) return undefined
+      const rank = (voice) => {
+        const lang = String(voice.lang || '').toLowerCase()
+        if (lang === 'en-us') return 0
+        if (lang === 'en-gb') return 1
+        if (lang.indexOf('en') === 0) return 2
+        return 9
+      }
+      let best
+      let bestRank = 9
+      for (const voice of window.speechSynthesis.getVoices() || []) {
+        const value = rank(voice)
+        if (value < bestRank) {
+          best = voice
+          bestRank = value
+        }
+      }
+      return best
     }
 
     /**
@@ -214,7 +368,7 @@ window.__ModuleLoader__.load({
      * @param onDone - called after the last sentence ends or fails.
      * @returns whether the engine accepted the reading.
      */
-    function startReading(sentences, onSentence, onDone) {
+    function startReading(sentences, onSentence, onDone, rate) {
       const synth = typeof window === 'undefined' ? undefined : window.speechSynthesis
       if (!synth || typeof window.SpeechSynthesisUtterance !== 'function') return false
       speechToken += 1
@@ -231,7 +385,7 @@ window.__ModuleLoader__.load({
         const utterance = new window.SpeechSynthesisUtterance(sentences[index])
         utterance.lang = voice === undefined ? 'en-US' : voice.lang
         if (voice !== undefined) utterance.voice = voice
-        utterance.rate = SPEECH_RATE
+        utterance.rate = rate === undefined ? speechRate : rate
         utterance.pitch = 1
         let advanced = false
         let guard = 0
@@ -261,15 +415,18 @@ window.__ModuleLoader__.load({
      * @param sentences - sentences to play.
      * @param from - first index to play.
      */
-    function playSequence(sentences, from) {
+    function playSequence(sentences, from, target) {
       const list = from > 0 ? sentences.slice(from) : sentences
+      const cardsList = target === 'cards'
+      const field = cardsList ? 'playingCard' : 'playing'
+      const rate = cardsList ? cardsRate : speechRate
       const started = startReading(list, (index) => {
-        if (panel.open) setPanel({ ...panel, playing: from + index })
+        if (panel.open) setPanel({ ...panel, [field]: from + index })
       }, () => {
         speakingId = null
         notify()
-        if (panel.open) setPanel({ ...panel, playing: -1 })
-      })
+        if (panel.open) setPanel({ ...panel, [field]: -1 })
+      }, rate)
       if (!started) return
       speakingId = PANEL_ID
       notify()
@@ -290,9 +447,10 @@ window.__ModuleLoader__.load({
     }
 
     const CSS = [
-      '.dsh-engspeak{display:inline-flex;align-items:center;justify-content:center;',
-      'width:28px;height:28px;padding:0;margin:0;border:0;border-radius:6px;',
+      '.dsh-engspeak{display:inline-flex;align-items:center;justify-content:center;gap:5px;width:auto;',
+      'height:28px;padding:0 9px;margin:0;border:0;border-radius:6px;',
       'background:transparent;color:inherit;cursor:pointer;',
+      'font-size:12px;line-height:1;white-space:nowrap;font-family:inherit;',
       'appearance:none;-webkit-appearance:none;',
       'transition:background-color .12s ease,color .12s ease,opacity .12s ease}',
       '.dsh-engspeak:hover:not(:disabled),.dsh-engspeak[data-speaking="true"]{',
@@ -324,6 +482,15 @@ window.__ModuleLoader__.load({
       '.dsh-engspeak-panel-btn{height:24px;padding:0 8px;border:0;border-radius:6px;background:transparent;',
       'color:inherit;font:inherit;font-size:12px;cursor:pointer}',
       '.dsh-engspeak-panel-btn:hover{background:var(--dsw-alias-button-floating-hover,color-mix(in srgb,currentColor 12%,transparent))}',
+      '.dsh-engspeak-rates{display:flex;align-items:center;gap:6px;padding:8px 12px;',
+      'border-bottom:1px solid var(--dsw-alias-border-l1,color-mix(in srgb,currentColor 10%,transparent))}',
+      '.dsh-engspeak-rates-label{font-size:12px;color:var(--dsw-alias-label-secondary,inherit);margin-right:2px}',
+      '.dsh-engspeak-rate{height:24px;padding:0 9px;border:1px solid var(--dsw-alias-border-l2,color-mix(in srgb,currentColor 16%,transparent));',
+      'border-radius:999px;background:transparent;color:inherit;font:inherit;font-size:12px;line-height:1;cursor:pointer;',
+      'font-variant-numeric:tabular-nums}',
+      '.dsh-engspeak-rate:hover{background:var(--dsw-alias-button-floating-hover,color-mix(in srgb,currentColor 12%,transparent))}',
+      '.dsh-engspeak-rate[data-active="true"]{background:var(--dsw-alias-button-ghost-active-fill,color-mix(in srgb,currentColor 14%,transparent));',
+      'border-color:currentColor;font-weight:600}',
       '.dsh-engspeak-panel-body{overflow:auto;padding:6px}',
       '.dsh-engspeak-row{display:flex;gap:8px;width:100%;padding:7px 8px;border:0;border-radius:8px;',
       'background:transparent;color:inherit;font:inherit;font-size:13px;line-height:1.45;',
@@ -331,6 +498,22 @@ window.__ModuleLoader__.load({
       '.dsh-engspeak-row:hover{background:var(--dsw-alias-button-floating-hover,color-mix(in srgb,currentColor 10%,transparent))}',
       '.dsh-engspeak-row[data-playing="true"]{background:var(--dsw-alias-button-ghost-active-fill,color-mix(in srgb,currentColor 14%,transparent))}',
       '.dsh-engspeak-row-index{flex:none;min-width:18px;color:var(--dsw-alias-label-tertiary,inherit);font-variant-numeric:tabular-nums}',
+      '.dsh-engspeak-row-wrap{display:flex;align-items:flex-start;gap:2px;width:100%}',
+      '.dsh-engspeak-row-wrap .dsh-engspeak-row{flex:1;width:auto;min-width:0}',
+      '.dsh-engspeak-card-add{flex:none;width:26px;height:26px;border:0;border-radius:6px;background:transparent;color:inherit;opacity:.6;cursor:pointer;font-size:16px;line-height:1;padding:0}',
+      '.dsh-engspeak-card-add:hover{opacity:1;background:var(--dsw-alias-button-floating-hover,color-mix(in srgb,currentColor 12%,transparent))}',
+      '.dsh-engspeak-card-add[data-added="true"]{opacity:1;color:var(--dsw-alias-brand-primary,inherit)}',
+      '.dsh-engspeak-card{position:relative;display:flex;flex-direction:column;gap:3px;padding:8px 28px 8px 8px;',
+      'border-radius:8px;border-bottom:1px solid var(--dsw-alias-border-l1,color-mix(in srgb,currentColor 8%,transparent))}',
+      '.dsh-engspeak-card-en{width:100%;text-align:left;border:0;background:transparent;color:inherit;font:inherit;font-size:13px;line-height:1.45;cursor:pointer;padding:0}',
+      '.dsh-engspeak-card-en:hover{text-decoration:underline}',
+      '.dsh-engspeak-card-zh{width:100%;text-align:left;border:0;background:transparent;color:var(--dsw-alias-label-secondary,inherit);font:inherit;font-size:12px;line-height:1.4;cursor:pointer;padding:0}',
+      '.dsh-engspeak-card-remove{position:absolute;top:4px;right:4px;width:22px;height:22px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-tertiary,inherit);cursor:pointer;font-size:14px;line-height:1;padding:0}',
+      '.dsh-engspeak-card-remove:hover{background:var(--dsw-alias-button-floating-hover,color-mix(in srgb,currentColor 12%,transparent));color:inherit}',
+      '.dsh-engspeak-cards-empty{padding:14px 12px;font-size:12px;color:var(--dsw-alias-label-tertiary,inherit)}',
+      '@media (hover:hover){',
+      '[data-actions-reveal="hover"]:has(.dsh-engspeak) .actions{opacity:1}',
+      '}',
     ].join('')
 
     function SpeakerGlyph() {
@@ -381,27 +564,27 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * English of the newest reply in this Session.
+     * English of every loaded reply, in transcript order.
+     * History rows do not always expose the per-message mount point, so this
+     * conversation-wide list is the entry that always works.
      * @param snapshot - Chat snapshot.
      * @returns the sentences joined by a newline, or an empty string.
      */
-    function lastReplyEnglish(snapshot) {
+    function conversationEnglish(snapshot) {
       if (!snapshot || !snapshot.nodes || typeof snapshot.nodes.values !== 'function') return ''
-      let best = null
-      let bestSeq = -Infinity
+      const entries = []
+      const seen = new Set()
       for (const node of snapshot.nodes.values()) {
         const data = node && node.data
         if (!data || !Array.isArray(data.blocks)) continue
-        const hasText = data.blocks.some(block => block && block.kind === 'text'
-          && String(block.text === undefined || block.text === null ? '' : block.text).trim() !== '')
-        if (!hasText) continue
+        const text = replyEnglish(data.blocks)
+        if (text === '' || seen.has(text)) continue
+        seen.add(text)
         const seq = typeof node.anchorSeq === 'number' ? node.anchorSeq : 0
-        if (seq > bestSeq) {
-          best = data
-          bestSeq = seq
-        }
+        entries.push({ seq, text })
       }
-      return best === null ? '' : replyEnglish(best.blocks)
+      entries.sort((a, b) => a.seq - b.seq)
+      return entries.map(entry => entry.text).join('\n')
     }
 
     /**
@@ -422,18 +605,40 @@ window.__ModuleLoader__.load({
      */
     function DockControl(props) {
       const { t, useChat } = props
-      const text = useChat(snapshot => lastReplyEnglish(snapshot))
-      if (text === '') return null
-      const open = () => {
+      React.useSyncExternalStore(subscribePanel, panelSnapshot, panelSnapshot)
+      const text = useChat(snapshot => conversationEnglish(snapshot))
+      const count = text === '' ? 0 : text.split('\n').filter(sentence => sentence !== '').length
+      const openSentences = () => {
         stopSpeaking()
-        setPanel({ open: true, messageId: 'dock', sentences: text.split('\n'), playing: -1 })
+        cardsView = false
+        setPanel({ open: true, messageId: 'dock', sentences: text.split('\n'), playing: -1, playingCard: -1 })
       }
-      return h('button', {
-        type: 'button',
-        className: 'dsh-engspeak dsh-engspeak-pill',
-        title: t('list'),
-        onClick: open,
-      }, h(ListGlyph, null), h('span', null, t('list')))
+      const openCards = () => {
+        stopSpeaking()
+        cardsView = true
+        setPanel({ open: true, messageId: 'cards', sentences: count === 0 ? [] : text.split('\n'), playing: -1, playingCard: -1 })
+      }
+      const pills = []
+      if (count > 0) {
+        pills.push(h('button', {
+          key: 'sentences',
+          type: 'button',
+          className: 'dsh-engspeak dsh-engspeak-pill',
+          title: t('list'),
+          onClick: openSentences,
+        }, h(ListGlyph, null), h('span', null, t('list') + ' · ' + count)))
+      }
+      if (cards.length > 0) {
+        pills.push(h('button', {
+          key: 'cards',
+          type: 'button',
+          className: 'dsh-engspeak dsh-engspeak-pill',
+          title: t('cards'),
+          onClick: openCards,
+        }, h(ListGlyph, null), h('span', null, t('cards') + ' · ' + cards.length)))
+      }
+      if (pills.length === 0) return null
+      return h(React.Fragment, null, pills)
     }
 
     /**
@@ -519,7 +724,7 @@ window.__ModuleLoader__.load({
           title,
           'data-speaking': speaking ? 'true' : undefined,
           onClick,
-        }, speaking ? h(StopGlyph, null) : h(SpeakerGlyph, null)),
+        }, speaking ? h(StopGlyph, null) : h(SpeakerGlyph, null), h('span', null, speaking ? t('stop') : t('play'))),
         sentences.length > 1 ? h('button', {
           type: 'button',
           className: 'dsh-engspeak',
@@ -530,7 +735,7 @@ window.__ModuleLoader__.load({
           title: t('list'),
           'data-speaking': listOpen ? 'true' : undefined,
           onClick: toggleList,
-        }, h(ListGlyph, null)) : null,
+        }, h(ListGlyph, null), h('span', null, t('list'))) : null,
       )
     }
 
@@ -591,46 +796,113 @@ window.__ModuleLoader__.load({
     function SentencePanel(props) {
       const state = React.useSyncExternalStore(subscribePanel, panelSnapshot, panelSnapshot)
       const { t } = props
-      if (!state.open || state.sentences.length === 0) return null
+      const list = cardsView ? cards.map(card => card.en) : state.sentences
+      if (!state.open || (list.length === 0 && !cardsView)) return null
       const close = () => {
         stopSpeaking()
-        setPanel({ open: false, messageId: '', sentences: [], playing: -1 })
+        cardsView = false
+        setPanel({ open: false, messageId: '', sentences: [], playing: -1, playingCard: -1 })
       }
+      const switchView = (next) => {
+        cardsView = next
+        stopSpeaking()
+        setPanel({ ...state, playing: -1, playingCard: -1 })
+      }
+      const activeRate = cardsView ? cardsRate : speechRate
+      const viewButton = cardsView
+        ? (state.sentences.length > 0
+          ? h('button', {
+              type: 'button',
+              className: 'dsh-engspeak-panel-btn',
+              onClick: () => switchView(false),
+            }, t('back'))
+          : null)
+        : h('button', {
+            type: 'button',
+            className: 'dsh-engspeak-panel-btn',
+            onClick: () => switchView(true),
+          }, t('cards') + ' · ' + cards.length)
+      const head = h('div', { className: 'dsh-engspeak-panel-head' },
+        h('span', null, cardsView ? t('cardsTitle') : t('panelTitle')),
+        h('div', { className: 'dsh-engspeak-panel-actions' },
+          viewButton,
+          h('button', {
+            type: 'button',
+            className: 'dsh-engspeak-panel-btn',
+            onClick: () => playSequence(list, 0, cardsView ? 'cards' : 'sentences'),
+          }, t('playAll')),
+          h('button', {
+            type: 'button',
+            className: 'dsh-engspeak-panel-btn',
+            onClick: close,
+            'aria-label': t('panelClose'),
+            title: t('panelClose'),
+          }, '×'),
+        ),
+      )
+      const rates = h('div', { className: 'dsh-engspeak-rates' },
+        h('span', { className: 'dsh-engspeak-rates-label' }, t('rate')),
+        SPEECH_RATES.map(value => h('button', {
+          key: String(value),
+          type: 'button',
+          className: 'dsh-engspeak-rate',
+          'data-active': activeRate === value ? 'true' : undefined,
+          'aria-pressed': activeRate === value ? 'true' : 'false',
+          onClick: () => setSpeechRate(value, cardsView ? 'cards' : 'sentences'),
+        }, value.toFixed(2) + '×')),
+      )
+      const body = cardsView
+        ? (cards.length === 0
+          ? h('div', { className: 'dsh-engspeak-cards-empty' }, t('emptyCards'))
+          : cards.map((card, index) => h('div', { key: card.en, className: 'dsh-engspeak-card' },
+              h('button', {
+                type: 'button',
+                className: 'dsh-engspeak-card-en',
+                title: t('sentence'),
+                'data-playing': state.playingCard === index ? 'true' : undefined,
+                onClick: () => playSequence(list, index, 'cards'),
+              }, card.en),
+              h('button', {
+                type: 'button',
+                className: 'dsh-engspeak-card-zh',
+                title: card.zh ? '' : t('noZh'),
+                onClick: () => { if (card.zh === '') void fillTranslation(card.en) },
+              }, card.zh === '' ? t('noZh') : card.zh),
+              h('button', {
+                type: 'button',
+                className: 'dsh-engspeak-card-remove',
+                'aria-label': t('removeCard'),
+                title: t('removeCard'),
+                onClick: () => removeCard(card.en),
+              }, '×'),
+            )))
+        : state.sentences.map((sentence, index) => {
+            const added = cards.some(card => card.en === sentence)
+            return h('div', { key: index, className: 'dsh-engspeak-row-wrap' },
+              h('button', {
+                type: 'button',
+                className: 'dsh-engspeak-row',
+                title: t('sentence'),
+                'data-playing': state.playing === index ? 'true' : undefined,
+                onClick: () => playSequence(list, index, 'sentences'),
+              },
+                h('span', { className: 'dsh-engspeak-row-index' }, String(index + 1) + '.'),
+                h('span', null, sentence)),
+              h('button', {
+                type: 'button',
+                className: 'dsh-engspeak-card-add',
+                title: added ? t('added') : t('addCard'),
+                'aria-label': added ? t('added') : t('addCard'),
+                'data-added': added ? 'true' : undefined,
+                'aria-pressed': added ? 'true' : 'false',
+                onClick: () => { if (!added) addCard(sentence) },
+              }, added ? '✓' : '+'))
+          })
       return h('div', {
         className: 'dsh-engspeak-panel',
         role: 'dialog',
-        'aria-label': t('panelTitle'),
-      },
-        h('div', { className: 'dsh-engspeak-panel-head' },
-          h('span', null, t('panelTitle')),
-          h('div', { className: 'dsh-engspeak-panel-actions' },
-            h('button', {
-              type: 'button',
-              className: 'dsh-engspeak-panel-btn',
-              onClick: () => playSequence(state.sentences, 0),
-            }, t('playAll')),
-            h('button', {
-              type: 'button',
-              className: 'dsh-engspeak-panel-btn',
-              onClick: close,
-              'aria-label': t('panelClose'),
-              title: t('panelClose'),
-            }, '×'),
-          ),
-        ),
-        h('div', { className: 'dsh-engspeak-panel-body' },
-          state.sentences.map((sentence, index) => h('button', {
-            key: index,
-            type: 'button',
-            className: 'dsh-engspeak-row',
-            title: t('sentence'),
-            'data-playing': state.playing === index ? 'true' : undefined,
-            onClick: () => playSequence(state.sentences, index),
-          },
-            h('span', { className: 'dsh-engspeak-row-index' }, String(index + 1) + '.'),
-            h('span', null, sentence))),
-        ),
-      )
+        'aria-label': cardsView ? t('cardsTitle') : t('panelTitle'),
+      }, head, rates, h('div', { className: 'dsh-engspeak-panel-body' }, body))
     }
 
     return {

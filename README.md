@@ -43,3 +43,12 @@ A run of Chinese characters and Chinese punctuation separates English fragments 
 ```
 
 Installing a changed client bundle needs an app restart, because the browser loads one module generation per start.
+
+## Study cards
+
+- Every sentence row in the panel has a `+` button on its right; click it to add that sentence to your study cards.
+- The panel header has a **学习卡 · N / Cards · N** button that switches between the sentence list and the cards.
+- Each card shows the English sentence (click to hear it) with its Chinese translation underneath.
+- Translations come from a free public endpoint (`api.mymemory.translated.net`) and carry only the sentence text. If the request fails, the card shows “点击获取译文 / Click to translate” — click it to retry.
+- Cards are stored in this browser's `localStorage` (`dsh-engspeaker.cards`). They stay on this machine and on this browser profile only.
+- The `×` button removes a card.
